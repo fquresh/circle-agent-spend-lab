@@ -18,8 +18,8 @@
 
 // Offline tests for the Telegram approver example. A scripted Telegram Bot API stands in for the network:
 // no test makes a real Telegram call. Every token, chat, user and hash below is invented.
-import { expect, test } from 'bun:test';
-import { createTelegramApprover, formatTelegramApprovalMessage, type TelegramApproverConfig } from '../examples/telegram-approver';
+import { afterEach, expect, test } from 'bun:test';
+import { createTelegramApprover, formatTelegramApprovalMessage, runTelegramDryRun, type TelegramApproverConfig } from '../examples/telegram-approver';
 import type { ApprovalDetails, Harness } from '../src/harness';
 import { readPolicy } from '../src/cli';
 import { loadService } from '../src/service';
@@ -43,6 +43,10 @@ function telegram(taps: Tap[], options: { failSend?: boolean } = {}) {
   const calls: Call[] = [];
   let nonce = ''; let nextId = 100;
   const queue: unknown[] = [];
+  const update = (tap: Tap, current: string) => {
+    const id = nextId++;
+    return { update_id: id, callback_query: { id: `cb-${id}`, from: { id: tap.from ?? allowedUserId }, data: tap.data(current), message: { message_id: 1, chat: { id: tap.chat ?? chatId } } } };
+  };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const method = url.slice(url.lastIndexOf('/') + 1);
@@ -53,10 +57,7 @@ function telegram(taps: Tap[], options: { failSend?: boolean } = {}) {
       if (options.failSend) return reply(null, false);
       const keyboard = (body.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> }).inline_keyboard;
       nonce = keyboard[0]![0]!.callback_data.split(':')[1]!;
-      for (const tap of taps) queue.push({
-        update_id: nextId++,
-        callback_query: { id: `cb-${nextId}`, from: { id: tap.from ?? allowedUserId }, data: tap.data(nonce), message: { message_id: 1, chat: { id: tap.chat ?? chatId } } },
-      });
+      for (const tap of taps) queue.push(update(tap, nonce));
       return reply({ message_id: 1, chat: { id: chatId } });
     }
     if (method === 'getUpdates') {
@@ -65,7 +66,8 @@ function telegram(taps: Tap[], options: { failSend?: boolean } = {}) {
     }
     return reply(true);
   }) as typeof fetch;
-  return { calls, fetchImpl, sent: () => calls.filter(call => call.method === 'sendMessage') };
+  const push = (...more: Tap[]) => { for (const tap of more) queue.push(update(tap, nonce)); };
+  return { calls, fetchImpl, push, sent: () => calls.filter(call => call.method === 'sendMessage') };
 }
 
 function approver(api: ReturnType<typeof telegram>, extra: Partial<TelegramApproverConfig> = {}) {
@@ -167,3 +169,30 @@ for (const [tap, outcome, attempts] of [['deny', 'approval_denied', 0], ['approv
     expect(String(api.sent()[0]!.body.text)).toContain(harness.records[0]!.id);
   });
 }
+
+test('two open requests share one poller and each gets its own tap', async () => {
+  const api = telegram([]);
+  const approve = approver(api, { timeoutMs: 200 });
+  const first = approve(description, details);
+  const second = approve(description, { ...details, recordId: 'rec-0002' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const nonces = api.sent().map(call => (call.body.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> }).inline_keyboard[0]![0]!.callback_data.split(':')[1]!);
+  expect(nonces).toHaveLength(2);
+  expect(nonces[0]).not.toBe(nonces[1]);
+  api.push({ data: () => `deny:${nonces[1]}` }, { data: () => `approve:${nonces[0]}` });
+  expect(await Promise.all([first, second])).toEqual([true, false]);
+});
+
+const realFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = realFetch; });
+test('the command line dry run prints usage without settings and makes no network call with them', async () => {
+  globalThis.fetch = (async () => { throw new Error('The dry run must not use the network'); }) as unknown as typeof fetch;
+  const usage: string[] = [];
+  expect(await runTelegramDryRun({}, line => usage.push(line))).toBeUndefined();
+  expect(usage.join('\n')).toContain('TELEGRAM_BOT_TOKEN');
+  const lines: string[] = [];
+  const env = { TELEGRAM_BOT_TOKEN: botToken, TELEGRAM_CHAT_ID: String(chatId), TELEGRAM_ALLOWED_USER_ID: String(allowedUserId) };
+  expect(await runTelegramDryRun(env, line => lines.push(line))).toBe(true);
+  expect(lines.join('\n')).toContain('Payment approval request');
+  expect(lines.join('\n')).not.toContain(botToken);
+});

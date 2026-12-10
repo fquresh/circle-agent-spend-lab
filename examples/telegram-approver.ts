@@ -22,8 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import type { ApprovalDetails } from '../src/harness';
 
-// journalHeadHash is optional so this file compiles with or without a harness that reports a journal head.
-export type TelegramApprovalDetails = ApprovalDetails & { journalHeadHash?: string };
+export type TelegramApprovalDetails = ApprovalDetails;
 export type TelegramApprove = (description: string, details: TelegramApprovalDetails) => Promise<boolean>;
 
 export interface TelegramApproverConfig {
@@ -38,32 +37,44 @@ export interface TelegramApproverConfig {
 }
 
 const messageLimit = 4096; // Telegram's limit for one message text.
+const purposeLimit = 240;
 const callbackAnswerMs = 5_000;
 
+// The model writes purpose, so a value can hold newlines that try to add false terms under the real ones.
+// Each run of control characters (C0, DEL, C1) and Unicode line or paragraph separators becomes one space.
+const controlRun = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+function oneLine(value: unknown, limit?: number): string {
+  const text = String(value ?? '').replace(controlRun, ' ').trim();
+  return limit !== undefined && text.length > limit ? `${text.slice(0, limit - 3)}...` : text;
+}
+
 // The exact terms come first, so a long harness summary can never push them out of the message.
+// Every value is one line, so no field can add a line that looks like another term.
 export function formatTelegramApprovalMessage(description: string, details: TelegramApprovalDetails, nonce: string, expiresAtIso: string): string {
   const head = [
     'Payment approval request',
     '',
-    `Operation: ${details.operation}`,
-    `Price: ${details.priceUsdc} USDC`,
-    `Chain: ${details.chain}`,
-    `Payee: ${details.payee}`,
-    `Purpose: ${details.purpose}`,
-    `Record ID: ${details.recordId}`,
+    `Operation: ${oneLine(details.operation)}`,
+    `Price: ${oneLine(details.priceUsdc)} USDC`,
+    `Chain: ${oneLine(details.chain)}`,
+    `Payee: ${oneLine(details.payee)}`,
+    `Purpose (written by the agent): ${oneLine(details.purpose, purposeLimit)}`,
+    `Record ID: ${oneLine(details.recordId)}`,
     ...(details.journalHeadHash ? [
-      `Journal head hash: ${details.journalHeadHash}`,
+      `Journal head hash: ${oneLine(details.journalHeadHash)}`,
       'This hash anchors the local hash-chained journal. This chat keeps a copy off the machine.',
     ] : []),
-    `Expires: ${expiresAtIso}`,
-    `Request nonce: ${nonce}`,
+    `Expires: ${oneLine(expiresAtIso)}`,
+    `Request nonce: ${oneLine(nonce)}`,
     '',
     'Tap Approve only if these terms are correct. No answer before the expiry time means Deny.',
   ].join('\n');
+  // The harness summary repeats the purpose, so it is also one line.
+  const summary = oneLine(description);
   const label = '\n\nHarness summary:\n';
   const room = messageLimit - head.length - label.length;
-  if (!description.trim() || room < 40) return head;
-  return head + label + (description.length > room ? `${description.slice(0, room - 3)}...` : description);
+  if (!summary || room < 40) return head;
+  return head + label + (summary.length > room ? `${summary.slice(0, room - 3)}...` : summary);
 }
 
 function numericId(value: unknown, name: string): string {

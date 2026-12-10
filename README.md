@@ -62,7 +62,7 @@ The web chat labels each step with its SAFR component, and every saved purchase 
 | Agent Identity | Binds each proposed action to a registered agent, verified before any other evaluation | [src/identity.ts](src/identity.ts): the employee and the agent sign each session, and the company registry must list both and assign the employee to the agent | Local keys and a local registry, not an institution's identity system or ERC-8004 |
 | Controls Repository | The institution's rulebook that each proposed action is checked against | [policy.json](policy.json) (seller, models, payee, caps, budget, approval threshold), the registry's assignments and each seller's approved scope, checked by [src/policy.ts](src/policy.ts) | No versioned control store or user-provided mandates |
 | Disposition Engine | Resolves each in-scope action to Auto-Execute, Observe, Escalate or Deny | [src/harness.ts](src/harness.ts): within the rules, Auto-Execute; above `approvalAboveUsdc`, Escalate to an approver; any failed check, Deny before payment | No Observe outcome, and no risk scoring beyond fixed thresholds |
-| Audit Log | A tamper-evident, append-only record of every governance decision | `runs/<session>/journal.jsonl` in `bun run agent`, `bun run chat` and the web chat: one line before each payment and one when the outcome is known, plus requests refused before the agent runs. Each entry keeps the prompt, identity, quote, outcome and SAFR label, and for a paid purchase the amount, transaction hash and seller's answer | Local, append-only files, so not tamper-evident or protected. The offline walkthrough and the evals write no journal |
+| Audit Log | A tamper-evident, append-only record of every governance decision | `runs/<session>/journal.jsonl` in `bun run agent`, `bun run chat` and the web chat: one line before each payment and one when the outcome is known, plus requests refused before the agent runs. Each entry keeps the prompt, identity, quote, outcome and SAFR label, and for a paid purchase the amount, transaction hash and seller's answer. Each entry also stores the SHA-256 hash of the entry before it ([src/journal.ts](src/journal.ts)), and `bun run journal:verify <path> [--head <hash>]` checks the chain | The chain has no key. It detects an edited, deleted or reordered entry, but not a cut from the end or a full rewrite, unless you check it against a head hash kept off the machine, such as the one the [Telegram approver](examples/README.md) sends. The files are not protected. The offline walkthrough and the evals write no journal |
 
 SAFR also describes a Governance Envelope: one structured record of what the agent proposes, why and with what evidence. Here, the signed session binds the request, the seller definition and the policy, and each record keeps the purpose, input, quote and identity. That covers part of an envelope, not all of it.
 
@@ -217,6 +217,36 @@ Any run with `--payment circle` needs a signed-in wallet, including quote-only r
 
 The terminal chat has no provider picker, so there the agent picks from the approved models.
 
+### Approval and the journal
+
+`bun run agent` and `bun run chat` print a note at startup when no purchase can reach the approval step.
+The shipped [policy.json](policy.json) shows this note: each operation cap is at or below `approvalAboveUsdc`.
+The web chat uses the same check ([src/approval-notice.ts](src/approval-notice.ts)) for its approval card.
+
+[examples/telegram-approver.ts](examples/telegram-approver.ts) is an example approver for the `approve` option of the harness.
+It asks a person on a separate Telegram bot chat, and only a tap from one allowlisted Telegram user approves.
+Every failure denies.
+The message puts each term on its own line.
+The agent writes the purpose, so the message shows it on one line, labelled, and cuts it at 240 characters.
+[examples/README.md](examples/README.md) explains the setup and the limits.
+
+Each journal entry stores the SHA-256 hash of the entry before it.
+To check a journal:
+
+```sh
+bun run journal:verify runs/<session>/journal.jsonl
+bun run journal:verify runs/<session>/journal.jsonl --head <hash>
+```
+
+Without `--head`, the command checks the chain inside the file.
+It finds an edited, deleted or reordered entry.
+The chain has no key, so a cut from the end or a full rewrite with new hashes still passes.
+With `--head`, the command also requires `<hash>` to be the hash of an entry in the chain.
+Use a hash that you kept off the machine, such as the journal head hash in a Telegram approval message.
+Then a cut before that entry, an emptied file or a full rewrite fails.
+The harness adds entries after it asks for approval, so the command tells you how many entries follow that hash.
+It cannot show a cut among those later entries.
+
 ## Project structure
 
 Read the code in this order:
@@ -233,6 +263,8 @@ Read the code in this order:
 | [evals/](evals/) | The offline walkthrough, the eval cases and scoring, the scripted BlockRun.AI fixture and the offline web chat |
 | [src/main.ts](src/main.ts) and [payments/](payments/) | The real-model entry point and the payment integration |
 | [src/web.ts](src/web.ts) and [web/index.html](web/index.html) | The local web chat, with the SAFR panel |
+| [src/journal.ts](src/journal.ts) and [src/journal-verify.ts](src/journal-verify.ts) | The SHA-256 hash-chained journal and `bun run journal:verify` |
+| [examples/](examples/) | The Telegram approver example; see [examples/README.md](examples/README.md) |
 
 [AGENTS.md](AGENTS.md) is for coding assistants that edit this repo.
 
@@ -260,9 +292,9 @@ bun run eval --service blockrun --offline
 bun run eval --service _template --offline
 ```
 
-| Check (November 11, 2026, fresh install) | Result |
+| Check (December 10, 2026, fresh install) | Result |
 | --- | ---: |
-| Type checking and tests | 137 tests passed |
+| Type checking and tests | 176 tests passed |
 | Company-agent walkthrough | 9/9 |
 | BlockRun.AI fixture, offline cases | 11/11 |
 | Template seller, offline cases | 11/11 |
@@ -306,6 +338,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - Payment-wallet ownership is not cryptographically bound to the agent.
 - Local adapters are trusted code. The payment adapter reports settlement; the harness does not verify it independently.
 - Purchase-count caps are not time-based rate limits. The control values in the policy are illustrative.
+- The journal hash chain has no key, and the journal has no file lock. Use one writer process for each journal. A partial last line, for example after a crash, makes each later append fail, so the run stops before payment.
 - [ERC-8004](https://eips.ethereum.org/EIPS/eip-8004), a draft standard for portable agent identity, is a possible future identity source, not an implemented integration.
 
 ## Credits

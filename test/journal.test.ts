@@ -146,10 +146,34 @@ function verifyCli(...args: string[]) {
 test('journal:verify CLI exits 0 on a valid journal and 1 on a tampered one or no argument', () => {
   const path = journalPath(); const [, , third] = threeEntries(path);
   const valid = verifyCli(path);
-  expect(valid.code).toBe(0); expect(valid.stdout.trim()).toBe(`OK: 3 entries verified (head ${third!.entryHash})`);
+  expect(valid.code).toBe(0); expect(valid.stdout.split('\n')[0]).toBe(`OK: 3 entries verified (head ${third!.entryHash})`);
   const edited = lines(path); edited[1] = edited[1]!.replace('"denied"', '"paid"'); writeFileSync(path, edited.join('\n') + '\n');
   const broken = verifyCli(path);
   expect(broken.code).toBe(1); expect(broken.stderr).toMatch(/^BROKEN at line 2: /); expect(broken.stdout).toBe('');
   const usage = verifyCli();
   expect(usage.code).toBe(1); expect(usage.stderr).toContain('Usage');
+});
+
+test('journal:verify --head passes only when the head matches the anchored hash', () => {
+  const path = journalPath(); const [, second, third] = threeEntries(path);
+  const anchored = verifyCli(path, '--head', third!.entryHash);
+  expect(anchored.code).toBe(0); expect(anchored.stdout.trim()).toBe(`OK: 3 entries verified (head ${third!.entryHash}), and the head matches --head`);
+  const wrong = verifyCli(path, '--head', 'f'.repeat(64));
+  expect(wrong.code).toBe(1); expect(wrong.stderr).toMatch(/^BROKEN: head hash mismatch/); expect(wrong.stdout).toBe('');
+  // A cut from the end still has a valid chain. Only the anchored head shows the cut.
+  writeFileSync(path, lines(path).slice(0, 2).join('\n') + '\n');
+  expect(verifyCli(path).code).toBe(0);
+  const truncated = verifyCli(path, '--head', third!.entryHash);
+  expect(truncated.code).toBe(1); expect(truncated.stderr).toContain(second!.entryHash);
+  writeFileSync(path, '');
+  expect(verifyCli(path, '--head', third!.entryHash).code).toBe(1);
+  const missingValue = verifyCli(path, '--head');
+  expect(missingValue.code).toBe(1); expect(missingValue.stderr).toContain('Usage');
+});
+
+test('journal:verify without --head prints a note that it checks the chain only', () => {
+  const path = journalPath(); threeEntries(path);
+  const plain = verifyCli(path);
+  expect(plain.code).toBe(0); expect(plain.stdout.trim().split('\n')).toHaveLength(2);
+  expect(plain.stdout).toMatch(/Note: .*--head <hash>.*truncat.*rewrite/);
 });

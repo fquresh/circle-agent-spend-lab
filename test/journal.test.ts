@@ -128,6 +128,9 @@ test('refusals before a run and harness records share one verifiable chain, and 
   expect(JSON.parse(lines(path)[0]!)).toMatchObject({ prevHash: GENESIS_HASH, rule: 'identity.proof', outcome: 'denied' });
   const result = verifyJournal(path);
   expect(result).toEqual({ ok: true, count: 4, headHash: readJournalHeadHash(path) });
+  // The approver's copy of the head hash anchors the finished journal, though two entries follow it.
+  const anchored = verifyCli(path, '--head', seen[0]!.details.journalHeadHash!);
+  expect(anchored.code).toBe(0); expect(anchored.stdout).toContain('--head matches entry 2'); expect(anchored.stdout).toContain('2 entries follow');
 });
 
 test('approval details carry no journal head hash when the harness has no journal', async () => {
@@ -154,21 +157,35 @@ test('journal:verify CLI exits 0 on a valid journal and 1 on a tampered one or n
   expect(usage.code).toBe(1); expect(usage.stderr).toContain('Usage');
 });
 
-test('journal:verify --head passes only when the head matches the anchored hash', () => {
-  const path = journalPath(); const [, second, third] = threeEntries(path);
+test('journal:verify --head passes only when the anchored hash is an entry of the whole chain', () => {
+  const path = journalPath(); const [first, second, third] = threeEntries(path);
   const anchored = verifyCli(path, '--head', third!.entryHash);
-  expect(anchored.code).toBe(0); expect(anchored.stdout.trim()).toBe(`OK: 3 entries verified (head ${third!.entryHash}), and the head matches --head`);
+  expect(anchored.code).toBe(0); expect(anchored.stdout.trim()).toBe(`OK: 3 entries verified (head ${third!.entryHash}), and --head matches entry 3`);
+  // The harness appends entries after the approval message, so an earlier anchor passes and says what follows it.
+  const earlier = verifyCli(path, '--head', first!.entryHash);
+  expect(earlier.code).toBe(0); expect(earlier.stdout).toContain('--head matches entry 1'); expect(earlier.stdout).toContain('2 entries follow');
   const wrong = verifyCli(path, '--head', 'f'.repeat(64));
   expect(wrong.code).toBe(1); expect(wrong.stderr).toMatch(/^BROKEN: head hash mismatch/); expect(wrong.stdout).toBe('');
-  // A cut from the end still has a valid chain. Only the anchored head shows the cut.
+  // A cut from the end still has a valid chain. Only the anchored hash shows the cut.
   writeFileSync(path, lines(path).slice(0, 2).join('\n') + '\n');
   expect(verifyCli(path).code).toBe(0);
   const truncated = verifyCli(path, '--head', third!.entryHash);
   expect(truncated.code).toBe(1); expect(truncated.stderr).toContain(second!.entryHash);
   writeFileSync(path, '');
   expect(verifyCli(path, '--head', third!.entryHash).code).toBe(1);
+  expect(verifyCli(path, '--head', 'GENESIS').code).toBe(1);
   const missingValue = verifyCli(path, '--head');
   expect(missingValue.code).toBe(1); expect(missingValue.stderr).toContain('Usage');
+});
+
+test('journal:verify --head fails on a full rewrite with a rebuilt chain', () => {
+  const path = journalPath(); const [, second] = threeEntries(path);
+  const rewritten = journalPath();
+  appendJournalEntry(rewritten, { stage: 'complete', outcome: 'quoted', id: 'a' });
+  appendJournalEntry(rewritten, { stage: 'complete', outcome: 'paid', id: 'b', rule: 'price' });
+  appendJournalEntry(rewritten, { stage: 'complete', outcome: 'simulated', id: 'c' });
+  expect(verifyCli(rewritten).code).toBe(0);
+  expect(verifyCli(rewritten, '--head', second!.entryHash).code).toBe(1);
 });
 
 test('journal:verify without --head prints a note that it checks the chain only', () => {

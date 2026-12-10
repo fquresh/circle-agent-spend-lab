@@ -1,0 +1,155 @@
+/**
+ * Copyright 2026 Circle Internet Group, Inc.  All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterAll, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendJournalEntry, canonicalJson, GENESIS_HASH, readJournalHeadHash, verifyJournal } from '../src/journal';
+import { logRefusalBeforeRun, type ApprovalDetails } from '../src/harness';
+import { readPolicy, root } from '../src/cli';
+import { loadService } from '../src/service';
+import { fixtureHarness, FixtureTransport, offlinePolicyPath } from '../evals/fixtures';
+
+const temporary: string[] = [];
+afterAll(() => { for (const folder of temporary) rmSync(folder, { recursive: true, force: true }); });
+function journalPath(): string {
+  const folder = mkdtempSync(join(tmpdir(), 'journal-test-')); temporary.push(folder);
+  return join(folder, 'nested', 'journal.jsonl');
+}
+const lines = (path: string) => readFileSync(path, 'utf8').split('\n').filter(line => line.trim());
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+function threeEntries(path: string) {
+  return [
+    appendJournalEntry(path, { stage: 'complete', outcome: 'quoted', id: 'a' }),
+    appendJournalEntry(path, { stage: 'complete', outcome: 'denied', id: 'b', rule: 'price' }),
+    appendJournalEntry(path, { stage: 'complete', outcome: 'simulated', id: 'c' }),
+  ];
+}
+
+test('canonical JSON sorts keys at every depth, keeps array order and omits undefined properties', () => {
+  expect(canonicalJson({ b: 1, a: { d: [3, { z: 1, y: undefined, x: 2 }], c: null } }))
+    .toBe('{"a":{"c":null,"d":[3,{"x":2,"z":1}]},"b":1}');
+  expect(canonicalJson({ 10: 'ten', 9: 'nine', a: 'a' })).toBe('{"10":"ten","9":"nine","a":"a"}');
+  expect(canonicalJson([undefined, 1])).toBe('[null,1]');
+  expect(canonicalJson({ b: 2, a: 1 })).toBe(canonicalJson({ a: 1, b: 2 }));
+});
+
+test('an empty or missing journal has the genesis head', () => {
+  const path = journalPath();
+  expect(readJournalHeadHash(path)).toBe(GENESIS_HASH);
+  expect(verifyJournal(path)).toEqual({ ok: false, brokenLine: 0, reason: expect.stringContaining('does not exist') });
+});
+
+test('appended entries chain from genesis and verify with count and head hash', () => {
+  const path = journalPath();
+  const [first, second, third] = threeEntries(path);
+  expect(first!.prevHash).toBe(GENESIS_HASH);
+  expect(second!.prevHash).toBe(first!.entryHash); expect(third!.prevHash).toBe(second!.entryHash);
+  expect(first!.entryHash).toBe(sha256(`${GENESIS_HASH}\n${canonicalJson({ stage: 'complete', outcome: 'quoted', id: 'a' })}`));
+  expect(first!.entryHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(readJournalHeadHash(path)).toBe(third!.entryHash);
+  expect(verifyJournal(path)).toEqual({ ok: true, count: 3, headHash: third!.entryHash });
+  const stored = JSON.parse(lines(path)[1]!);
+  expect(stored).toMatchObject({ id: 'b', rule: 'price', prevHash: first!.entryHash, entryHash: second!.entryHash });
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+});
+
+test('an entry may not carry its own chain fields', () => {
+  expect(() => appendJournalEntry(journalPath(), { stage: 'x', entryHash: 'forged' })).toThrow('entryHash');
+});
+
+test('editing one field on line 2 breaks verification at line 2', () => {
+  const path = journalPath(); threeEntries(path);
+  const edited = lines(path); const entry = JSON.parse(edited[1]!); entry.outcome = 'paid'; edited[1] = JSON.stringify(entry);
+  writeFileSync(path, edited.join('\n') + '\n');
+  const result = verifyJournal(path);
+  expect(result).toEqual({ ok: false, brokenLine: 2, reason: expect.stringContaining('entryHash') });
+});
+
+test('deleting line 2 breaks the prevHash chain at the line that follows it', () => {
+  const path = journalPath(); threeEntries(path);
+  const kept = lines(path); kept.splice(1, 1);
+  writeFileSync(path, kept.join('\n') + '\n');
+  expect(verifyJournal(path)).toEqual({ ok: false, brokenLine: 2, reason: expect.stringContaining('prevHash') });
+});
+
+test('malformed lines and an unchained head are reported clearly', () => {
+  const path = journalPath(); threeEntries(path);
+  writeFileSync(path, readFileSync(path, 'utf8') + 'not json\n');
+  expect(verifyJournal(path)).toEqual({ ok: false, brokenLine: 4, reason: expect.stringContaining('JSON') });
+  expect(() => readJournalHeadHash(path)).toThrow(path);
+  const legacy = journalPath(); appendJournalEntry(legacy, { stage: 'x' });
+  writeFileSync(legacy, readFileSync(legacy, 'utf8') + '{"stage":"refused_before_run"}\n');
+  expect(() => readJournalHeadHash(legacy)).toThrow('entryHash');
+  expect(() => appendJournalEntry(legacy, { stage: 'y' })).toThrow('entryHash');
+});
+
+test('blank lines are skipped, but line numbers still count them', () => {
+  const path = journalPath(); const [, , third] = threeEntries(path);
+  writeFileSync(path, readFileSync(path, 'utf8').replace('\n', '\n\n'));
+  expect(verifyJournal(path)).toEqual({ ok: true, count: 3, headHash: third!.entryHash });
+  const edited = readFileSync(path, 'utf8').split('\n'); edited[3] = edited[3]!.replace('simulated', 'paid');
+  writeFileSync(path, edited.join('\n'));
+  expect(verifyJournal(path)).toMatchObject({ ok: false, brokenLine: 4 });
+});
+
+test('refusals before a run and harness records share one verifiable chain, and approval sees the head hash', async () => {
+  const path = journalPath();
+  logRefusalBeforeRun(path, 'identity.proof', 'Employee key is missing', '2026-12-10T00:00:00.000Z');
+  const service = await loadService('blockrun'); const policy = structuredClone(readPolicy(offlinePolicyPath)); policy.liveEnabled = true;
+  const transport = new FixtureTransport(service, 'answer');
+  const seen: { details: ApprovalDetails; head: string }[] = [];
+  const harness = fixtureHarness({ service, policy, transport, live: true, request: transport.fixture.request, journal: path,
+    approve: async (_text, details) => { seen.push({ details, head: readJournalHeadHash(path) }); return true; } });
+  expect((await harness.call('quote', 'chat_completion', transport.fixture.input)).outcome).toBe('quoted');
+  expect((await harness.call('buy', 'chat_completion', transport.fixture.approvalInput!, 'Research')).outcome).toBe('simulated');
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.details.journalHeadHash).toBe(seen[0]!.head);
+  expect(seen[0]!.details.journalHeadHash).toBe(JSON.parse(lines(path)[1]!).entryHash);
+  const stages = lines(path).map(line => JSON.parse(line).stage);
+  expect(stages).toEqual(['refused_before_run', 'complete', 'before_payment', 'complete']);
+  expect(JSON.parse(lines(path)[0]!)).toMatchObject({ prevHash: GENESIS_HASH, rule: 'identity.proof', outcome: 'denied' });
+  const result = verifyJournal(path);
+  expect(result).toEqual({ ok: true, count: 4, headHash: readJournalHeadHash(path) });
+});
+
+test('approval details carry no journal head hash when the harness has no journal', async () => {
+  const service = await loadService('blockrun'); const policy = structuredClone(readPolicy(offlinePolicyPath)); policy.liveEnabled = true;
+  const transport = new FixtureTransport(service, 'answer'); let details: ApprovalDetails | undefined;
+  const harness = fixtureHarness({ service, policy, transport, live: true, request: transport.fixture.request, approve: async (_text, given) => { details = given; return true; } });
+  await harness.call('buy', 'chat_completion', transport.fixture.approvalInput!, 'Research');
+  expect(details).toBeDefined(); expect(details!.journalHeadHash).toBeUndefined();
+});
+
+function verifyCli(...args: string[]) {
+  const run = Bun.spawnSync(['bun', join(root, 'src/journal-verify.ts'), ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+}
+
+test('journal:verify CLI exits 0 on a valid journal and 1 on a tampered one or no argument', () => {
+  const path = journalPath(); const [, , third] = threeEntries(path);
+  const valid = verifyCli(path);
+  expect(valid.code).toBe(0); expect(valid.stdout.trim()).toBe(`OK: 3 entries verified (head ${third!.entryHash})`);
+  const edited = lines(path); edited[1] = edited[1]!.replace('"denied"', '"paid"'); writeFileSync(path, edited.join('\n') + '\n');
+  const broken = verifyCli(path);
+  expect(broken.code).toBe(1); expect(broken.stderr).toMatch(/^BROKEN at line 2: /); expect(broken.stdout).toBe('');
+  const usage = verifyCli();
+  expect(usage.code).toBe(1); expect(usage.stderr).toContain('Usage');
+});

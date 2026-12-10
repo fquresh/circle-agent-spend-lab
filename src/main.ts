@@ -28,6 +28,7 @@ import { invokeAgent, makeModel, modelProfileSchema } from './agent';
 import { errorText, Refusal } from './types';
 import { completionText } from './web-events';
 import { loadIdentity, localCompany } from './company';
+import { formatApprovalNotice } from './approval-notice';
 
 async function main() {
   const { values } = args({ payment: { type: 'string' }, live: { type: 'boolean' }, prompt: { type: 'string' }, 'prompt-file': { type: 'string' },
@@ -56,6 +57,8 @@ async function main() {
     approve: async text => rl ? /^y(es)?$/i.test((await rl.question(text + ' [y/N] ')).trim()) : false });
   console.log(`${service.definition.name} | payment ${values.payment} | ${values.live ? 'LIVE PAYMENT' : 'QUOTE ONLY'} | model ${profile.model}\nRecords: ${directory}`);
   console.log(`Authority: ${harness.actor.companyId} / ${harness.actor.employeeId} -> ${harness.actor.agentId}`);
+  const approvalNotice = formatApprovalNotice(policy, [service.definition.id]);
+  if (approvalNotice) console.log(approvalNotice);
   const events: unknown[] = []; const printed = new Set<string>(); const started = performance.now();
   try {
     const result = await invokeAgent(harness, model, { events, onToolResult: () => {

@@ -33,6 +33,7 @@ import type { ChoiceDetails } from '../src/harness';
 import { companySystemMessage } from '../services/blockrun/adapter';
 import { safrComponents, safrDecision, safrDenial } from '../src/safr';
 import { offlineWebChat } from '../evals/web-offline';
+import { verifyJournal } from '../src/journal';
 
 const base = readPolicy(offlinePolicyPath);
 const temporary: string[] = [];
@@ -225,6 +226,31 @@ test('web chat: refusals before the run are written to the journal', async () =>
   expect(lines.map(line => [line.stage, line.rule])).toEqual([['refused_before_run', 'identity.assignment'], ['refused_before_run', 'live']]);
   expect(lines.map(line => line.safr)).toEqual([{ outcome: 'deny', decidedBy: 'agent_identity' }, { outcome: 'deny', decidedBy: 'disposition_engine' }]);
   expect(statSync(join(directory, 'journal.jsonl')).mode & 0o777).toBe(0o600);
+});
+test('web chat: an early refusal and a later turn share one unbroken journal hash chain', async () => {
+  mkdirSync(join(root, 'runs'), { recursive: true });
+  const directory = mkdtempSync(join(root, 'runs', 'web-test-')); temporary.push(directory);
+  const { chat, bridge, choices } = await webChat([
+    new AIMessage({ content: '', tool_calls: [{ name: 'buy', args: { operation: 'chat_completion', input: { prompt: blockrunFixture.request }, purpose: 'Compare payment rails' }, id: 'call-1', type: 'tool_call' }] }),
+    new AIMessage('Quote-only rehearsal: no answer was bought.'),
+  ], () => {}, { directory });
+  await chat.ask({ question: blockrunFixture.request, seller: 'blockrun', actAs: 'observer' }, () => {});
+  const events: WebEvent[] = [];
+  await chat.ask({ question: blockrunFixture.request, seller: 'blockrun', actAs: 'employee' }, event => {
+    events.push(event);
+    if (event.type === 'provider_choice_requested') setTimeout(() => choices.decide(event.choiceId, 'anthropic/claude-sonnet-5.5'), 1);
+    if (event.type === 'approval_requested') setTimeout(() => bridge.decide(event.approvalId, true), 1);
+  });
+  expect(types(events)).not.toContain('error');
+  expect(types(events)).toContain('answer');
+  expect(chat.state().halted).toBeNull();
+  const journal = join(directory, 'journal.jsonl');
+  const verification = verifyJournal(journal);
+  expect(verification).toMatchObject({ ok: true });
+  const lines = readFileSync(journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(lines[0]).toMatchObject({ stage: 'refused_before_run', rule: 'identity.assignment', prevHash: 'GENESIS' });
+  expect(lines.length).toBeGreaterThan(1);
+  expect(verification.ok && verification.count).toBe(lines.length);
 });
 test('web chat: a turn whose page has already gone asks for no provider choice and buys nothing', async () => {
   const { chat } = await webChat([

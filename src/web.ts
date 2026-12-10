@@ -22,7 +22,7 @@
 // When the agent buys inference, the person picks the provider on the page; no pick in 120 seconds buys nothing.
 // A purchase above the approval threshold waits for Approve on the page; no answer in 120 seconds declines it.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -30,6 +30,7 @@ import { args, outputFolder, root, save } from './cli';
 import { authorize, type Policy } from './policy';
 import { Harness } from './harness';
 import { isApprovalReachable } from './approval-notice';
+import { appendJournalEntry } from './journal';
 import { invokeAgent } from './agent';
 import { loadIdentity, localCompany } from './company';
 import { credentialSchema, type Binding, type IdentitySession } from './identity';
@@ -148,7 +149,8 @@ export function createWebChat(options: WebChatOptions) {
       if (error.rule.startsWith('identity.')) emit({ type: 'identity', ok: false, employee, agent: options.agentId, rule: error.rule, text: `Identity check failed: ${text}`, reason: displayReason(error.message), safr: safrDenial(error.rule) });
       else emit({ type: 'policy', recordId: '', ok: false, rule: error.rule, text: `Refused by policy: ${text}`, reason: displayReason(error.message), safr: safrDenial(error.rule) });
       const row = earlyRefusalRow(context, error.rule, error.message); rows.push(row);
-      if (options.directory) appendFileSync(join(options.directory, 'journal.jsonl'), JSON.stringify({ stage: 'refused_before_run', ...row, reason: error.message }) + '\n', { mode: 0o600 });
+      // Same hash chain as the harness, so a later turn in this directory can append after it.
+      if (options.directory) appendJournalEntry(join(options.directory, 'journal.jsonl'), { stage: 'refused_before_run', ...row, reason: error.message });
       emit({ type: 'record', row }); emit({ type: 'budget', ...budget() });
       return;
     }

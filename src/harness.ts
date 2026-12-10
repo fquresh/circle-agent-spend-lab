@@ -17,8 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendJournalEntry, readJournalHeadHash } from './journal';
 import { authorize, checkQuote, type Policy, type ServicePolicy } from './policy';
 import { prepare, type Service } from './service';
 import { IdentitySession, type IdentitySummary } from './identity';
@@ -26,7 +25,8 @@ import { safrDecision, safrDenial } from './safr';
 import { BeforePaymentError, Refusal, errorText, micro, type Input, type Quote, type RecordEntry, type Transport } from './types';
 
 // Structured approval details for screens that show an approval card. The text description stays for the terminal.
-export interface ApprovalDetails { recordId: string; operation: string; priceUsdc: number; chain: string; payee: string; purpose: string; input: Input }
+// journalHeadHash is the hash-chained journal head when the approval was asked, so a decision can cite the records it saw.
+export interface ApprovalDetails { recordId: string; operation: string; priceUsdc: number; chain: string; payee: string; purpose: string; input: Input; journalHeadHash?: string }
 
 // An operation can declare in its metadata that a person chooses one input field, such as the model, from a list
 // that policy approves: { "choice": { "field": "model", "scope": "models" } } reads policy scope.models.
@@ -43,10 +43,9 @@ function choiceOf(service: Service, operation: string, scope: Record<string, unk
 }
 
 // A request refused before any harness exists, such as an identity failure or live payments switched off, is still a
-// decision on the record. The web chat, bun run chat and bun run agent all write it to the same journal.
+// decision on the record. The web chat, bun run chat and bun run agent all write it to the same hash-chained journal.
 export function logRefusalBeforeRun(journal: string, rule: string, reason: string, at = new Date().toISOString()): void {
-  mkdirSync(dirname(journal), { recursive: true });
-  appendFileSync(journal, JSON.stringify({ stage: 'refused_before_run', at, outcome: 'denied', rule, reason, safr: safrDenial(rule) }) + '\n', { mode: 0o600 });
+  appendJournalEntry(journal, { stage: 'refused_before_run', at, outcome: 'denied', rule, reason, safr: safrDenial(rule) });
 }
 
 export class Harness {
@@ -81,10 +80,7 @@ export class Harness {
     this.checkIdentity();
   }
   private log(rec: RecordEntry, stage: string): void {
-    if (this.options.journal) {
-      mkdirSync(dirname(this.options.journal), { recursive: true });
-      appendFileSync(this.options.journal, JSON.stringify({ stage, ...rec }) + '\n', { mode: 0o600 });
-    }
+    if (this.options.journal) appendJournalEntry(this.options.journal, { stage, ...rec });
   }
   // Returns the input with the person's choice filled in. No choice declared: the input as given.
   private async choose(rec: RecordEntry, operation: string, input: unknown, purpose: string): Promise<unknown> {
@@ -133,6 +129,7 @@ export class Harness {
       try {
         if (price > micro(this.options.policy.limits.approvalAboveUsdc)) {
           const details: ApprovalDetails = { recordId: rec.id, operation, priceUsdc: quote.priceUsdc, chain: quote.chain, payee: quote.payee, purpose, input: structuredClone(prepared.input) };
+          if (this.options.journal) details.journalHeadHash = readJournalHeadHash(this.options.journal);
           rec.approved = await (this.options.approve?.(`Approve ${quote.priceUsdc} USDC for ${operation} on ${quote.chain} to ${quote.payee}? Purpose: ${purpose}\nInputs: ${JSON.stringify(prepared.input)}`, details) ?? Promise.resolve(false));
           if (!rec.approved) { rec.outcome = 'approval_denied'; throw new Refusal('approval', 'Approver declined'); }
         }

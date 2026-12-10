@@ -28,6 +28,7 @@ import { completionText } from './web-events';
 import { errorText, micro, Refusal, type RecordEntry } from './types';
 import { loadIdentity, localCompany } from './company';
 import { chatSetup, remainingPolicy, withContext, type Turn } from './setup';
+import { formatApprovalNotice } from './approval-notice';
 
 const usdc = (microAmount: number) => String(microAmount / 1e6);
 
@@ -49,6 +50,8 @@ async function main() {
   console.log(`\nResearch agent | ${live ? 'LIVE PAYMENTS' : 'QUOTE ONLY, no payments'} | model ${profile.model}`);
   console.log(`Employee ${employeeId} using ${agentId}. Every question is signed and checked against the company registry.`);
   console.log(`Chat budget: ${policy.limits.sessionUsdc} USDC and ${policy.limits.maxPurchases} purchases across sellers. Approval needed above ${policy.limits.approvalAboveUsdc} USDC.`);
+  const approvalNotice = formatApprovalNotice(policy, sellers);
+  if (approvalNotice) console.log(approvalNotice);
   console.log('Approved sellers (policy.json and company registry):'); listSellers();
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });

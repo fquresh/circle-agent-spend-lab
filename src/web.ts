@@ -22,13 +22,15 @@
 // When the agent buys inference, the person picks the provider on the page; no pick in 120 seconds buys nothing.
 // A purchase above the approval threshold waits for Approve on the page; no answer in 120 seconds declines it.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { args, outputFolder, root, save } from './cli';
 import { authorize, type Policy } from './policy';
 import { Harness } from './harness';
+import { isApprovalReachable } from './approval-notice';
+import { appendJournalEntry } from './journal';
 import { invokeAgent } from './agent';
 import { loadIdentity, localCompany } from './company';
 import { credentialSchema, type Binding, type IdentitySession } from './identity';
@@ -36,7 +38,7 @@ import type { Service } from './service';
 import { chatSetup, remainingPolicy, withContext, type Turn } from './setup';
 import { safrComponents, safrOutcomeNames, safrSource, safrDenial } from './safr';
 import { ApprovalBridge, ChoiceBridge, EventTracker, budgetOf, choiceCard, displayReason, earlyRefusalRow, networkLabel, operationLabel, optionLabels, ruleText, type Emit, type RecordRow, type WebEvent } from './web-events';
-import { Refusal, errorText, micro, type RecordEntry, type Transport } from './types';
+import { Refusal, errorText, type RecordEntry, type Transport } from './types';
 
 export const localHost = '127.0.0.1';
 const defaultPort = 4180;
@@ -84,8 +86,7 @@ export function createWebChat(options: WebChatOptions) {
     turn ? [...records, ...turn.records] : records);
   // The approval card can appear only when some offered operation's cap is above the approval threshold.
   const { limits } = options.policy;
-  const approvalReachable = options.sellers.some(id => Object.values(authorize(options.policy, id).operations)
-    .some(rule => micro(rule.maxUsdc ?? limits.perRequestUsdc) > micro(limits.approvalAboveUsdc)));
+  const approvalReachable = isApprovalReachable(options.policy, options.sellers);
 
   function state() {
     return {
@@ -148,7 +149,8 @@ export function createWebChat(options: WebChatOptions) {
       if (error.rule.startsWith('identity.')) emit({ type: 'identity', ok: false, employee, agent: options.agentId, rule: error.rule, text: `Identity check failed: ${text}`, reason: displayReason(error.message), safr: safrDenial(error.rule) });
       else emit({ type: 'policy', recordId: '', ok: false, rule: error.rule, text: `Refused by policy: ${text}`, reason: displayReason(error.message), safr: safrDenial(error.rule) });
       const row = earlyRefusalRow(context, error.rule, error.message); rows.push(row);
-      if (options.directory) appendFileSync(join(options.directory, 'journal.jsonl'), JSON.stringify({ stage: 'refused_before_run', ...row, reason: error.message }) + '\n', { mode: 0o600 });
+      // Same hash chain as the harness, so a later turn in this directory can append after it.
+      if (options.directory) appendJournalEntry(join(options.directory, 'journal.jsonl'), { stage: 'refused_before_run', ...row, reason: error.message });
       emit({ type: 'record', row }); emit({ type: 'budget', ...budget() });
       return;
     }

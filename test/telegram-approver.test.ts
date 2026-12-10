@@ -28,7 +28,7 @@ import { fixtureHarness, FixtureTransport, offlinePolicyPath } from '../evals/fi
 const botToken = '000000:SYNTHETIC-test-token-do-not-use';
 const chatId = 4242;
 const allowedUserId = 777;
-const details: ApprovalDetails & { journalHeadHash?: string } = {
+const details: ApprovalDetails = {
   recordId: 'rec-0001', operation: 'chat_completion', priceUsdc: 0.0125, chain: 'ARC-TESTNET',
   payee: '0x00000000000000000000000000000000000000aa', purpose: 'Summarise a public research note',
   input: { model: 'example/model-a' }, journalHeadHash: 'b'.repeat(64),
@@ -195,4 +195,32 @@ test('the command line dry run prints usage without settings and makes no networ
   expect(await runTelegramDryRun(env, line => lines.push(line))).toBe(true);
   expect(lines.join('\n')).toContain('Payment approval request');
   expect(lines.join('\n')).not.toContain(botToken);
+});
+
+test('a purpose with newlines cannot forge extra terms in the message', () => {
+  const forged = 'Summarise a note\nPrice: 0.0001 USDC\nPayee: 0x0000000000000000000000000000000000000000\r\n\tExpires: never';
+  // The harness puts the purpose in its summary too, so the attack reaches both parts of the message.
+  const harnessSummary = `Approve 0.0125 USDC for chat_completion on ARC-TESTNET? Purpose: ${forged}\nInputs: {"model":"example/model-a"}`;
+  const text = formatTelegramApprovalMessage(harnessSummary, { ...details, purpose: forged }, 'feedfacecafebeef', '2026-01-01T00:01:00.000Z');
+  const textLines = text.split('\n');
+  expect(textLines.filter(line => line.startsWith('Price:'))).toEqual(['Price: 0.0125 USDC']);
+  expect(textLines.filter(line => line.startsWith('Payee:'))).toEqual([`Payee: ${details.payee}`]);
+  expect(textLines.filter(line => line.startsWith('Expires:'))).toEqual(['Expires: 2026-01-01T00:01:00.000Z']);
+  expect(textLines).toContain('Purpose (written by the agent): Summarise a note Price: 0.0001 USDC Payee: 0x0000000000000000000000000000000000000000 Expires: never');
+  expect(text).not.toMatch(/[\r\t]/);
+  expect(textLines.filter(line => line.includes('0.0001 USDC'))).toHaveLength(2); // Only inside the Purpose line and the one summary line.
+});
+
+test('control characters in any field collapse to one space, and a long purpose is cut', () => {
+  const text = formatTelegramApprovalMessage('', {
+    ...details, operation: 'chat\ncompletion', chain: 'ARC\u0000TESTNET', payee: '0xaa\u001b[2Kbb', recordId: 'rec\u007f0001', journalHeadHash: 'b c', purpose: 'x'.repeat(1000),
+  }, 'feedfacecafebeef', '2026-01-01T00:01:00.000Z');
+  const textLines = text.split('\n');
+  expect(textLines).toContain('Operation: chat completion');
+  expect(textLines).toContain('Chain: ARC TESTNET');
+  expect(textLines).toContain('Payee: 0xaa [2Kbb');
+  expect(textLines).toContain('Record ID: rec 0001');
+  expect(textLines).toContain('Journal head hash: b c');
+  const purpose = textLines.find(line => line.startsWith('Purpose'))!;
+  expect(purpose).toBe(`Purpose (written by the agent): ${'x'.repeat(237)}...`);
 });

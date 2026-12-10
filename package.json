@@ -12,6 +12,7 @@
     "web": "bun src/web.ts --payment circle",
     "web:offline": "bun src/web.ts --offline",
     "eval": "bun evals/run.ts",
+    "journal:verify": "bun src/journal-verify.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "check": "bun run typecheck && bun test"

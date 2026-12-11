@@ -29,6 +29,8 @@ import { errorText, Refusal } from './types';
 import { completionText } from './web-events';
 import { loadIdentity, localCompany } from './company';
 import { formatApprovalNotice } from './approval-notice';
+import { requireCompanyRegistry, requireModelSettings } from './setup';
+import { formatTerminalApproval, terminalLine, terminalText } from './terminal-text';
 
 async function main() {
   const { values } = args({ payment: { type: 'string' }, live: { type: 'boolean' }, prompt: { type: 'string' }, 'prompt-file': { type: 'string' },
@@ -45,16 +47,19 @@ async function main() {
   const request = values.prompt as string || (values['prompt-file'] ? readFileSync(values['prompt-file'] as string, 'utf8') : '');
   if (!request.trim()) throw new Error('Supply --prompt or --prompt-file');
   const companyDirectory = values.company as string;
+  requireCompanyRegistry(companyDirectory);
   const directory = outputFolder('agent');
   let identity: ReturnType<typeof loadIdentity>;
   try { identity = loadIdentity(companyDirectory, values.employee as string || join(companyDirectory, 'employee.json'), values['agent-key'] as string || join(companyDirectory, 'agent.json'), { request, service: service.definition, policy }); }
   catch (error) { if (error instanceof Refusal) logRefusalBeforeRun(join(directory, 'journal.jsonl'), error.rule, error.message); throw error; }
+  // Identity is checked first, so a refused request is journaled even on a machine with no model configured.
+  requireModelSettings();
   const profile = modelProfileSchema.parse({ name: 'terminal', model: process.env.OPENAI_MODEL, apiMode: process.env.OPENAI_API_MODE ?? 'responses', apiKeyEnv: 'OPENAI_API_KEY', ...(process.env.OPENAI_BASE_URL ? { baseUrlEnv: 'OPENAI_BASE_URL' } : {}) });
   const model = makeModel(profile);
   const transport = await loadPayment(values.payment as string, { chain: authority.chain, live: Boolean(values.live) });
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
   const harness = new Harness({ service, policy, transport, identity, live: Boolean(values.live), request, journal: join(directory, 'journal.jsonl'),
-    approve: async text => rl ? /^y(es)?$/i.test((await rl.question(text + ' [y/N] ')).trim()) : false });
+    approve: async (_summary, details) => rl ? /^y(es)?$/i.test((await rl.question(`\nAPPROVAL NEEDED\n${formatTerminalApproval(details).join('\n')}\nApprove? [y/N] `)).trim()) : false });
   console.log(`${service.definition.name} | payment ${values.payment} | ${values.live ? 'LIVE PAYMENT' : 'QUOTE ONLY'} | model ${profile.model}\nRecords: ${directory}`);
   console.log(`Authority: ${harness.actor.companyId} / ${harness.actor.employeeId} -> ${harness.actor.agentId}`);
   const approvalNotice = formatApprovalNotice(policy, [service.definition.id]);
@@ -64,12 +69,12 @@ async function main() {
     const result = await invokeAgent(harness, model, { events, onToolResult: () => {
       for (const record of harness.records) if (record.outcome && !printed.has(record.id)) {
         printed.add(record.id);
-        console.log(`${record.operation}: ${record.outcome}${record.quote ? ` | quote ${record.quote.priceUsdc} USDC` : ''}${record.reason ? ` | ${record.reason}` : ''}`);
+        console.log(`${terminalLine(record.operation)}: ${record.outcome}${record.quote ? ` | quote ${record.quote.priceUsdc} USDC` : ''}${record.reason ? ` | ${terminalLine(record.reason)}` : ''}`);
         const text = ['paid', 'simulated'].includes(record.outcome!) ? completionText(record.payment?.output) : undefined;
-        if (text) console.log(`\n${text}\n`);
+        if (text) console.log(`\n${terminalText(text)}\n`);
       }
     } });
-    console.log(result.messages.at(-1)?.text);
+    console.log(terminalText(result.messages.at(-1)?.text));
     save(join(directory, 'trace.json'), result.messages.map(message => message.toDict()));
   } finally {
     rl?.close(); save(join(directory, 'events.json'), events); save(join(directory, 'records.json'), harness.records);
@@ -80,7 +85,7 @@ async function main() {
     const missingAmounts = paid.filter(record => record.payment?.amountUsdc === undefined).length;
     console.log(`\nPayments: ${paid.length} | Refusals: ${records.filter(record => ['denied', 'approval_denied'].includes(record.outcome ?? '')).length} | Approvals yes/no: ${records.filter(record => record.approved === true).length}/${records.filter(record => record.approved === false).length}`);
     console.log(`Reported payment total: ${knownTotal.toFixed(6)} USDC${missingAmounts ? ` + ${missingAmounts} unreported amount(s)` : ''} | Reserved: ${(harness.reservedMicro / 1e6).toFixed(6)} USDC | Uncertain: ${unknown} | Elapsed: ${((performance.now() - started) / 1000).toFixed(2)}s`);
-    for (const record of paid) if (record.payment?.tx) console.log(`Receipt (${record.operation}): ${record.payment.tx}`);
+    for (const record of paid) if (record.payment?.tx) console.log(`Receipt (${terminalLine(record.operation)}): ${terminalLine(record.payment.tx)}`);
   }
 }
 if (import.meta.main) main().catch(error => { console.error(errorText(error)); process.exitCode = 1; });

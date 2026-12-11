@@ -111,6 +111,11 @@ export function verifyJournal(journalPath: string): JournalVerification {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, brokenLine: 0, reason: `Journal ${journalPath} does not exist` };
     throw error;
   }
+  return verifyJournalText(text);
+}
+
+// The same check on journal text that the caller already read, so a caller that reads the file once checks that copy.
+export function verifyJournalText(text: string): JournalVerification {
   let expected = GENESIS_HASH; let count = 0;
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index += 1) {

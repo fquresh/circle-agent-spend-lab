@@ -42,9 +42,14 @@ const callbackAnswerMs = 5_000;
 
 // The model writes purpose, so a value can hold newlines that try to add false terms under the real ones.
 // Each run of control characters (C0, DEL, C1) and Unicode line or paragraph separators becomes one space.
+// Format characters (Unicode Cf: bidi overrides and isolates, zero-width characters) are removed, so a value
+// cannot reorder its text or hide characters. Each run of white space, no-break space included, becomes one
+// space, so a value cannot pad a false term to the start of a wrapped line.
 const controlRun = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
-function oneLine(value: unknown, limit?: number): string {
-  const text = String(value ?? '').replace(controlRun, ' ').trim();
+const formatChar = /\p{Cf}/gu;
+const spaceRun = /[\s\u00a0]+/g;
+export function oneLine(value: unknown, limit?: number): string {
+  const text = String(value ?? '').replace(controlRun, ' ').replace(formatChar, '').replace(spaceRun, ' ').trim();
   return limit !== undefined && text.length > limit ? `${text.slice(0, limit - 3)}...` : text;
 }
 

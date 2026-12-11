@@ -146,7 +146,7 @@ function verifyCli(...args: string[]) {
   return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
 }
 
-test('journal:verify CLI exits 0 on a valid journal and 1 on a tampered one or no argument', () => {
+test('journal:verify CLI exits 0 on a valid journal, 1 on a tampered one and 2 with no argument', () => {
   const path = journalPath(); const [, , third] = threeEntries(path);
   const valid = verifyCli(path);
   expect(valid.code).toBe(0); expect(valid.stdout.split('\n')[0]).toBe(`OK: 3 entries verified (head ${third!.entryHash})`);
@@ -154,7 +154,7 @@ test('journal:verify CLI exits 0 on a valid journal and 1 on a tampered one or n
   const broken = verifyCli(path);
   expect(broken.code).toBe(1); expect(broken.stderr).toMatch(/^BROKEN at line 2: /); expect(broken.stdout).toBe('');
   const usage = verifyCli();
-  expect(usage.code).toBe(1); expect(usage.stderr).toContain('Usage');
+  expect(usage.code).toBe(2); expect(usage.stderr).toContain('Usage');
 });
 
 test('journal:verify --head passes only when the anchored hash is an entry of the whole chain', () => {
@@ -173,9 +173,10 @@ test('journal:verify --head passes only when the anchored hash is an entry of th
   expect(truncated.code).toBe(1); expect(truncated.stderr).toContain(second!.entryHash);
   writeFileSync(path, '');
   expect(verifyCli(path, '--head', third!.entryHash).code).toBe(1);
-  expect(verifyCli(path, '--head', 'GENESIS').code).toBe(1);
+  const genesis = verifyCli(path, '--head', 'GENESIS');
+  expect(genesis.code).toBe(0); expect(genesis.stdout.split('\n')[0]).toBe('OK: 0 entries verified (head GENESIS)');
   const missingValue = verifyCli(path, '--head');
-  expect(missingValue.code).toBe(1); expect(missingValue.stderr).toContain('Usage');
+  expect(missingValue.code).toBe(2); expect(missingValue.stderr).toContain('Usage');
 });
 
 test('journal:verify --head fails on a full rewrite with a rebuilt chain', () => {
@@ -193,4 +194,37 @@ test('journal:verify without --head prints a note that it checks the chain only'
   const plain = verifyCli(path);
   expect(plain.code).toBe(0); expect(plain.stdout.trim().split('\n')).toHaveLength(2);
   expect(plain.stdout).toMatch(/Note: .*--head <hash>.*truncat.*rewrite/);
+});
+
+test('an approval on an empty journal anchors on GENESIS, and --head GENESIS passes on the finished journal', async () => {
+  const path = journalPath();
+  const service = await loadService('blockrun'); const policy = structuredClone(readPolicy(offlinePolicyPath)); policy.liveEnabled = true;
+  const transport = new FixtureTransport(service, 'answer'); let anchor: string | undefined;
+  const harness = fixtureHarness({ service, policy, transport, live: true, request: transport.fixture.request, journal: path,
+    approve: async (_text, details) => { anchor = details.journalHeadHash; return true; } });
+  expect((await harness.call('buy', 'chat_completion', transport.fixture.approvalInput!, 'Research')).outcome).toBe('simulated');
+  expect(anchor).toBe(GENESIS_HASH);
+  expect(lines(path)).toHaveLength(2);
+  for (const head of ['GENESIS', 'genesis']) {
+    const run = verifyCli(path, '--head', head);
+    expect(run.code).toBe(0);
+    expect(run.stdout.split('\n')[0]).toBe('OK: 2 entries verified (anchor GENESIS before entry 1; 2 entries follow)');
+    expect(run.stderr).toBe('');
+  }
+});
+
+test('journal:verify --head accepts an uppercase hex hash', () => {
+  const path = journalPath(); const [, second] = threeEntries(path);
+  const run = verifyCli(path, '--head', second!.entryHash.toUpperCase());
+  expect(run.code).toBe(0); expect(run.stdout).toContain('--head matches entry 2');
+});
+
+test('journal:verify exits 2 with a clear message when the journal cannot be read', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'journal-test-')); temporary.push(folder);
+  const missing = verifyCli(join(folder, 'nope.jsonl'));
+  expect(missing.code).toBe(2); expect(missing.stdout).toBe('');
+  expect(missing.stderr.trim()).toBe(`Cannot read journal ${join(folder, 'nope.jsonl')}: ENOENT`);
+  const directory = verifyCli(folder, '--head', 'GENESIS');
+  expect(directory.code).toBe(2); expect(directory.stdout).toBe('');
+  expect(directory.stderr.trim()).toBe(`Cannot read journal ${folder}: EISDIR`);
 });

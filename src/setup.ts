@@ -62,12 +62,20 @@ export interface ChatSetup {
   transport(chain: string): Promise<Transport>;
 }
 
-export async function chatSetup(values: Record<string, string | boolean | undefined>): Promise<ChatSetup> {
-  if (!values.payment) throw new Error('--payment is required. Select a local adapter from payments/.');
+// Startup checks shared with bun run agent (src/main.ts), so every entry point gives the same hint.
+export function requireModelSettings(): void {
   if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL)
     throw new Error('No model configured. Copy .env.example to .env, then set OPENAI_API_KEY and OPENAI_MODEL (and OPENAI_BASE_URL for a gateway).');
-  const companyDirectory = values.company as string;
+}
+export function requireCompanyRegistry(companyDirectory: string): void {
   if (!existsSync(join(companyDirectory, 'company.json'))) throw new Error('No company registry. Run bun run company init first.');
+}
+
+export async function chatSetup(values: Record<string, string | boolean | undefined>): Promise<ChatSetup> {
+  if (!values.payment) throw new Error('--payment is required. Select a local adapter from payments/.');
+  requireModelSettings();
+  const companyDirectory = values.company as string;
+  requireCompanyRegistry(companyDirectory);
   const employeeFile = values.employee as string || join(companyDirectory, 'employee.json');
   const agentFile = values['agent-key'] as string || join(companyDirectory, 'agent.json');
   const employeeId = credentialSchema.parse(JSON.parse(readFileSync(employeeFile, 'utf8'))).id;

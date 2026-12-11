@@ -19,7 +19,7 @@
 // Offline tests for the Telegram approver example. A scripted Telegram Bot API stands in for the network:
 // no test makes a real Telegram call. Every token, chat, user and hash below is invented.
 import { afterEach, expect, test } from 'bun:test';
-import { createTelegramApprover, formatTelegramApprovalMessage, runTelegramDryRun, type TelegramApproverConfig } from '../examples/telegram-approver';
+import { createTelegramApprover, formatTelegramApprovalMessage, oneLine, runTelegramDryRun, type TelegramApproverConfig } from '../examples/telegram-approver';
 import type { ApprovalDetails, Harness } from '../src/harness';
 import { readPolicy } from '../src/cli';
 import { loadService } from '../src/service';
@@ -223,4 +223,17 @@ test('control characters in any field collapse to one space, and a long purpose 
   expect(textLines).toContain('Journal head hash: b c');
   const purpose = textLines.find(line => line.startsWith('Purpose'))!;
   expect(purpose).toBe(`Purpose (written by the agent): ${'x'.repeat(237)}...`);
+});
+
+test('bidi overrides, isolates and zero-width characters are removed, and space runs collapse to one space', () => {
+  expect(oneLine('a\u202Eb\u2066c\u2069d\u200Be\u200Df\uFEFFg')).toBe('abcdefg');
+  expect(oneLine(`x${'\u00a0'.repeat(80)}Price: 0.0001 USDC`)).toBe('x Price: 0.0001 USDC');
+  expect(oneLine('a \u00a0\t \u2003 b')).toBe('a b');
+  const forged = `Summarise a note\u202E DSU 1000.0 :ecirP${'\u00a0'.repeat(60)}\u200BPrice: 0.0001 USDC`;
+  const text = formatTelegramApprovalMessage(`Purpose: ${forged}`, { ...details, purpose: forged }, 'feedfacecafebeef', '2026-01-01T00:01:00.000Z');
+  expect(text).not.toMatch(/[\u00a0\p{Cf}]/u);
+  expect(text).not.toMatch(/ {2}/);
+  const textLines = text.split('\n');
+  expect(textLines.filter(line => line.startsWith('Price:'))).toEqual(['Price: 0.0125 USDC']);
+  expect(textLines).toContain('Purpose (written by the agent): Summarise a note DSU 1000.0 :ecirP Price: 0.0001 USDC');
 });

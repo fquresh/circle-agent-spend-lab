@@ -29,6 +29,7 @@ import { errorText, micro, Refusal, type RecordEntry } from './types';
 import { loadIdentity, localCompany } from './company';
 import { chatSetup, remainingPolicy, withContext, type Turn } from './setup';
 import { formatApprovalNotice } from './approval-notice';
+import { formatTerminalApproval, terminalLine, terminalText } from './terminal-text';
 
 const usdc = (microAmount: number) => String(microAmount / 1e6);
 
@@ -49,8 +50,9 @@ async function main() {
 
   console.log(`\nResearch agent | ${live ? 'LIVE PAYMENTS' : 'QUOTE ONLY, no payments'} | model ${profile.model}`);
   console.log(`Employee ${employeeId} using ${agentId}. Every question is signed and checked against the company registry.`);
-  console.log(`Chat budget: ${policy.limits.sessionUsdc} USDC and ${policy.limits.maxPurchases} purchases across sellers. Approval needed above ${policy.limits.approvalAboveUsdc} USDC.`);
+  // The threshold line shows only when a purchase can reach approval; otherwise the notice says why none can.
   const approvalNotice = formatApprovalNotice(policy, sellers);
+  console.log(`Chat budget: ${policy.limits.sessionUsdc} USDC and ${policy.limits.maxPurchases} purchases across sellers.${approvalNotice ? '' : ` Approval needed above ${policy.limits.approvalAboveUsdc} USDC.`}`);
   if (approvalNotice) console.log(approvalNotice);
   console.log('Approved sellers (policy.json and company registry):'); listSellers();
 
@@ -88,7 +90,7 @@ async function main() {
       try {
         const identity = loadIdentity(companyDirectory, employeeFile, agentFile, { request, service: service.definition, policy: turnPolicy });
         harness = new Harness({ service, policy: turnPolicy, transport, identity, live, request, journal: join(directory, 'journal.jsonl'),
-          approve: async text => /^y(es)?$/i.test((await rl.question(`\n  APPROVAL NEEDED\n  ${text.replace(/\n/g, '\n  ')}\n  Approve? [y/N] `)).trim()) });
+          approve: async (_summary, details) => /^y(es)?$/i.test((await rl.question(`\n  APPROVAL NEEDED\n  ${formatTerminalApproval(details).join('\n  ')}\n  Approve? [y/N] `)).trim()) });
       } catch (error) {
         if (error instanceof Refusal) logRefusalBeforeRun(join(directory, 'journal.jsonl'), error.rule, error.message);
         console.log(`  Refused before the model ran: ${errorText(error)}`); continue;
@@ -100,20 +102,20 @@ async function main() {
         const result = await invokeAgent(harness, model, { onToolResult: () => {
           for (const record of harness.records) if (record.outcome && !printed.has(record.id)) {
             printed.add(record.id);
-            console.log(`  ${record.operation}: ${record.outcome}${record.quote ? ` | ${record.quote.priceUsdc} USDC` : ''}${record.reason ? ` | ${record.reason}` : ''}`);
+            console.log(`  ${terminalLine(record.operation)}: ${record.outcome}${record.quote ? ` | ${record.quote.priceUsdc} USDC` : ''}${record.reason ? ` | ${terminalLine(record.reason)}` : ''}`);
             const text = ['paid', 'simulated'].includes(record.outcome!) ? completionText(record.payment?.output) : undefined;
-            if (text) console.log(`\n${text}\n`);
+            if (text) console.log(`\n${terminalText(text)}\n`);
           }
         } });
         const answer = result.messages.at(-1)?.text ?? '';
-        console.log(`\nagent> ${answer}`);
+        console.log(`\nagent> ${terminalText(answer)}`);
         history.push({ question, answer });
       } catch (error) { console.log(`  Stopped: ${errorText(error)}`); }
       finally {
         current = undefined;
         reservedMicro += harness.reservedMicro; purchases += harness.purchaseCount;
         records.push(...harness.records); save(join(directory, 'records.json'), records);
-        for (const record of harness.records) if (record.payment?.tx) console.log(`  Receipt (${record.operation}): ${record.payment.tx}`);
+        for (const record of harness.records) if (record.payment?.tx) console.log(`  Receipt (${terminalLine(record.operation)}): ${terminalLine(record.payment.tx)}`);
         const left = Math.max(0, micro(policy.limits.sessionUsdc) - reservedMicro);
         console.log(`  Budget ${live ? 'used' : 'reserved in rehearsal'}: ${usdc(reservedMicro)} of ${policy.limits.sessionUsdc} USDC (${usdc(left)} left), ${purchases} of ${policy.limits.maxPurchases} purchases`);
       }

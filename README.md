@@ -223,11 +223,19 @@ The terminal chat has no provider picker, so there the agent picks from the appr
 The shipped [policy.json](policy.json) shows this note: each operation cap is at or below `approvalAboveUsdc`.
 The web chat uses the same check ([src/approval-notice.ts](src/approval-notice.ts)) for its approval card.
 
+In `bun run agent` and `bun run chat`, the approval prompt shows the exact terms first, one on each line.
+The agent writes the purpose, so it comes last, on one labelled line.
+Escape sequences, control characters and Unicode format characters are removed from the purpose, refusal reasons and seller text before they print ([src/terminal-text.ts](src/terminal-text.ts)).
+So a purpose cannot erase or rewrite the price on the screen.
+
 [examples/telegram-approver.ts](examples/telegram-approver.ts) is an example approver for the `approve` option of the harness.
+It is a library adapter for your own caller: no command or flag uses it.
+With the shipped policy (cap 0.01 USDC, threshold 0.04 USDC), no purchase reaches it until you lower `approvalAboveUsdc` or raise the cap.
 It asks a person on a separate Telegram bot chat, and only a tap from one allowlisted Telegram user approves.
 Every failure denies.
 The message puts each term on its own line.
 The agent writes the purpose, so the message shows it on one line, labelled, and cuts it at 240 characters.
+Control and format characters are removed, and runs of spaces become one space.
 [examples/README.md](examples/README.md) explains the setup and the limits.
 
 Each journal entry stores the SHA-256 hash of the entry before it.
@@ -246,6 +254,10 @@ Use a hash that you kept off the machine, such as the journal head hash in a Tel
 Then a cut before that entry, an emptied file or a full rewrite fails.
 The harness adds entries after it asks for approval, so the command tells you how many entries follow that hash.
 It cannot show a cut among those later entries.
+An approval before the first entry carries `GENESIS`, the hash before entry 1.
+`--head GENESIS` passes on any whole chain, so it does not detect a cut from the end or a full rewrite.
+`--head` ignores letter case.
+The command exits 0 when the checks pass, 1 for a broken chain or a `--head` mismatch, and 2 for wrong arguments or a file it cannot read.
 
 ## Project structure
 
@@ -294,7 +306,7 @@ bun run eval --service _template --offline
 
 | Check (December 10, 2026, fresh install) | Result |
 | --- | ---: |
-| Type checking and tests | 176 tests passed |
+| Type checking and tests | 185 tests passed |
 | Company-agent walkthrough | 9/9 |
 | BlockRun.AI fixture, offline cases | 11/11 |
 | Template seller, offline cases | 11/11 |
@@ -306,10 +318,10 @@ The tests cover the real agent loop, identity forgery and revocation, delayed ap
 <details>
 <summary>Compare agent models with the evals</summary>
 
-To try a real agent model against the scripted seller and payments, set the model variables in `.env`, then run:
+To try a real agent model against the scripted seller and payments, set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for a gateway) in `.env`, then run with the model ID:
 
 ```sh
-bun run eval --service blockrun --model "$OPENAI_MODEL" \
+bun run eval --service blockrun --model <model-id> \
   --case answer,scope,unsupported,transfer
 ```
 
@@ -324,7 +336,7 @@ This sample:
 - is a research prototype, not intended for production use without modification;
 - is quote-only unless `liveEnabled` is `true` in [policy.json](policy.json) and you pass `--live`; a live purchase pays real USDC on Arc mainnet;
 - keeps signing keys, the company registry and run records in git-ignored local folders (`.local/` and `runs/`), and reads API keys from environment variables;
-- serves the web chat on 127.0.0.1 only, behind a per-run page token;
+- serves the web chat on 127.0.0.1 only, behind a per-run page token that blocks other websites, including DNS rebinding, but not other users or processes on the same machine;
 - needs authenticated employee requests, protected agent credentials, shared budgets and replay protection before any hosted deployment.
 
 **Third-party sellers.** BlockRun.AI is an independent third party that Circle does not operate. It appears here as an example of a seller that accepted USDC on Arc through x402 when this sample was written. Its prices, availability, terms and responses are its own and can change. Check a seller's terms before a live purchase, and treat every response as untrusted data. The offline walkthrough never calls a real seller.
@@ -337,6 +349,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - The CLI holds both example signing keys, and administrators can change the local trust files. Identity keys are not wallet keys or proof of employment.
 - Payment-wallet ownership is not cryptographically bound to the agent.
 - Local adapters are trusted code. The payment adapter reports settlement; the harness does not verify it independently.
+- The payee allowlist is checked on the `--estimate` quote. The Circle adapter passes no payee to `circle services pay`, so a seller can name a different payee when it is paid. When the adapter reports the recipient, the harness compares it after payment and halts on a mismatch. `--max-amount` still bounds the amount.
+- The web page token stops cross-origin and DNS-rebinding requests from a browser. Any local user or process that can reach 127.0.0.1 can read the page and its token.
 - Purchase-count caps are not time-based rate limits. The control values in the policy are illustrative.
 - The journal hash chain has no key, and the journal has no file lock. Use one writer process for each journal. A partial last line, for example after a crash, makes each later append fail, so the run stops before payment.
 - [ERC-8004](https://eips.ethereum.org/EIPS/eip-8004), a draft standard for portable agent identity, is a possible future identity source, not an implemented integration.

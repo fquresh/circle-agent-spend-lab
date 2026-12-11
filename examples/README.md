@@ -74,6 +74,8 @@ Without the variables, it prints a usage note and exits.
 When the harness keeps a hash-chained journal and passes its head hash, the message shows it.
 Each journal entry includes the hash of the entry before it, so the head hash commits to the whole journal at that point.
 The Telegram chat keeps a copy of that hash off the machine.
+If the journal has no entry yet, the hash is `GENESIS`.
+`journal:verify --head GENESIS` passes, but that anchor protects nothing.
 A later edit to the local journal changes the chain, and the copy in the chat no longer matches.
 This shows that the journal changed. It does not restore the original entries.
 
